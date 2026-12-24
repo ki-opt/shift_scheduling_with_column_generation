@@ -145,6 +145,21 @@ def generate_instance(
         ):
             raise RuntimeError(f"基準ロスターのシフト上限に違反しています: {employee}")
 
+    # Small deterministic costs break assignment symmetry while keeping the
+    # total tie-break cost below one penalty unit for this sample instance.
+    total_cost_entries = len(employees) * len(dates) * len(shifts)
+    assignment_costs = {}
+    for employee_index, employee in enumerate(employees):
+        assignment_costs[employee] = {}
+        for day_index, day in enumerate(dates):
+            assignment_costs[employee][day] = {}
+            for shift_index, shift in enumerate(shifts):
+                rank = (
+                    employee_index * len(dates) + day_index
+                ) * len(shifts) + shift_index
+                factor = 1.0 + rank / max(1, total_cost_entries - 1)
+                assignment_costs[employee][day][shift] = 1e-5 * factor
+
     return {
         "employees": employees,
         "dates": dates,
@@ -153,6 +168,7 @@ def generate_instance(
         "min_staff": min_staff,
         "max_staff": max_staff,
         "max_assignments": max_assignments,
+        "assignment_costs": assignment_costs,
         "minimum_days_off": minimum_days_off,
         "max_consecutive_work_days": 5,
         "max_consecutive_off_days": 2,

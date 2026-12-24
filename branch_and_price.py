@@ -82,7 +82,15 @@ class BranchAndPriceSolver:
                 )
 
         staffing = []
-        objective = 0.0
+        assignment_cost = sum(
+            inst.assignment_cost(employee, day, shift)
+            * x_values[employee, day, shift]
+            for employee in inst.employees
+            for day in range(len(inst.dates))
+            for shift in inst.shifts
+        )
+        staffing_penalty = 0.0
+        objective = assignment_cost
         for day, date in enumerate(inst.dates):
             for shift in inst.shifts:
                 assigned = sum(
@@ -91,6 +99,7 @@ class BranchAndPriceSolver:
                 shortage = max(0.0, inst.min_staff[date][shift] - assigned)
                 excess = max(0.0, assigned - inst.max_staff[date][shift])
                 objective += shortage + excess
+                staffing_penalty += shortage + excess
                 staffing.append(
                     {
                         "date": date,
@@ -105,10 +114,19 @@ class BranchAndPriceSolver:
         return {
             "status": status,
             "objective": objective,
+            "staffing_penalty": staffing_penalty,
+            "assignment_cost": assignment_cost,
             "solve_time_seconds": 0.0,
             "assignments": assignments,
             "staffing": staffing,
         }
+
+    def _pattern_assignment_cost(self, employee: str, pattern: Pattern) -> float:
+        return sum(
+            self.instance.assignment_cost(employee, day, shift)
+            for day, shift in enumerate(pattern.shifts_by_day)
+            if shift is not None
+        )
 
     def _greedy_incumbent(self, solver: ColumnGenerationSolver) -> dict[str, Any]:
         """生成済み列を選択し、局所改善で高速な実行可能上界を作る。"""
@@ -144,9 +162,17 @@ class BranchAndPriceSolver:
                 change_counts(pattern, 1)
                 candidate_penalty = penalty()
                 change_counts(pattern, -1)
-                if candidate_penalty < best_penalty:
+                candidate_objective = (
+                    candidate_penalty
+                    + sum(
+                        self._pattern_assignment_cost(worker, chosen_pattern)
+                        for worker, chosen_pattern in selected.items()
+                    )
+                    + self._pattern_assignment_cost(employee, pattern)
+                )
+                if candidate_objective < best_penalty:
                     best_pattern = pattern
-                    best_penalty = candidate_penalty
+                    best_penalty = candidate_objective
             if best_pattern is None:
                 raise RuntimeError(f"{employee} の候補列がありません。")
             selected[employee] = best_pattern
@@ -160,11 +186,24 @@ class BranchAndPriceSolver:
                 change_counts(current, -1)
                 best_pattern = current
                 change_counts(current, 1)
-                best_penalty = penalty()
+                selected_cost_without_current = sum(
+                    self._pattern_assignment_cost(worker, chosen_pattern)
+                    for worker, chosen_pattern in selected.items()
+                    if worker != employee
+                )
+                best_penalty = (
+                    penalty()
+                    + selected_cost_without_current
+                    + self._pattern_assignment_cost(employee, current)
+                )
                 change_counts(current, -1)
                 for pattern in solver.patterns[employee]:
                     change_counts(pattern, 1)
-                    candidate_penalty = penalty()
+                    candidate_penalty = (
+                        penalty()
+                        + selected_cost_without_current
+                        + self._pattern_assignment_cost(employee, pattern)
+                    )
                     change_counts(pattern, -1)
                     if candidate_penalty < best_penalty - 1e-9:
                         best_pattern = pattern
@@ -181,7 +220,10 @@ class BranchAndPriceSolver:
                 shift = selected[employee].shifts_by_day[day] or "休日"
                 assignments.append({"date": date, "employee": employee, "shift": shift})
         staffing = []
-        total_penalty = 0.0
+        total_penalty = sum(
+            self._pattern_assignment_cost(employee, pattern)
+            for employee, pattern in selected.items()
+        )
         for day, date in enumerate(inst.dates):
             for shift in inst.shifts:
                 assigned = counts[day, shift]
@@ -202,6 +244,15 @@ class BranchAndPriceSolver:
         return {
             "status": "incumbent",
             "objective": total_penalty,
+            "staffing_penalty": total_penalty
+            - sum(
+                self._pattern_assignment_cost(employee, pattern)
+                for employee, pattern in selected.items()
+            ),
+            "assignment_cost": sum(
+                self._pattern_assignment_cost(employee, pattern)
+                for employee, pattern in selected.items()
+            ),
             "solve_time_seconds": perf_counter() - started,
             "assignments": assignments,
             "staffing": staffing,

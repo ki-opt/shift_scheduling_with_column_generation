@@ -307,13 +307,24 @@ class ColumnGenerationSolver:
                 # 凸性制約 sum(lambda)=1 から上限1は含意される。
                 # 明示上限を置くと、列の上限制約に対応するreduced costが混ざる。
                 self.column_map.append((lp.ncols(), employee, pattern))
-                lp.addCol(entries, obj=0.0, lb=0.0)
+                lp.addCol(
+                    entries,
+                    obj=self._pattern_assignment_cost(employee, pattern),
+                    lb=0.0,
+                )
 
         for day in range(len(inst.dates)):
             for shift in inst.shifts:
                 lp.addCol([(lower_rows[day, shift], 1.0)], obj=1.0, lb=0.0)
                 lp.addCol([(upper_rows[day, shift], -1.0)], obj=1.0, lb=0.0)
         return lp, employee_rows, (lower_rows, upper_rows), {}
+
+    def _pattern_assignment_cost(self, employee: str, pattern: Pattern) -> float:
+        return sum(
+            self.instance.assignment_cost(employee, day, shift)
+            for day, shift in enumerate(pattern.shifts_by_day)
+            if shift is not None
+        )
 
     def generate(self) -> tuple[LP, dict, int]:
         """負の被約費用列がなくなるまでRMPとSPを解く。"""
@@ -354,18 +365,29 @@ class ColumnGenerationSolver:
                         if fixed_employee == employee
                     )
                 )
-                group_key = (limits, employee_fixes)
+                assignment_cost_profile = tuple(
+                    self.instance.assignment_cost(employee, day, shift)
+                    for day in range(len(self.instance.dates))
+                    for shift in self.instance.shifts
+                )
+                group_key = (limits, employee_fixes, assignment_cost_profile)
                 employee_groups.setdefault(group_key, []).append(employee)
 
             new_columns = []
             best_reduced_cost = float("inf")
             pricing_started = perf_counter()
-            for (_, employee_fixes), employees in employee_groups.items():
+            for (_, employee_fixes, assignment_cost_profile), employees in employee_groups.items():
                 representative = employees[0]
+                employee_pattern_costs = {
+                    (day, shift): pattern_costs[day, shift]
+                    + self.instance.assignment_cost(representative, day, shift)
+                    for day in range(len(self.instance.dates))
+                    for shift in self.instance.shifts
+                }
                 solved = EmployeePatternModel(
                     self.instance,
                     representative,
-                    pattern_costs,
+                    employee_pattern_costs,
                     fixed_values={
                         (day, shift): value
                         for day, shift, value in employee_fixes
@@ -423,7 +445,7 @@ class ColumnGenerationSolver:
                 self.column_map.append((lp.ncols(), employee, pattern))
                 lp.addCol(
                     entries,
-                    obj=0.0,
+                    obj=self._pattern_assignment_cost(employee, pattern),
                     lb=0.0,
                 )
                 self.patterns[employee].append(pattern)
@@ -462,8 +484,16 @@ class ColumnGenerationSolver:
                 )
                 model.addCons(assigned + shortage[day, shift] >= inst.min_staff[date][shift])
                 model.addCons(assigned - excess[day, shift] <= inst.max_staff[date][shift])
+        assignment_cost = quicksum(
+            self._pattern_assignment_cost(employee, pattern)
+            * chosen[employee, index]
+            for employee in inst.employees
+            for index, pattern in enumerate(self.patterns[employee])
+        )
         model.setObjective(
-            quicksum(shortage.values()) + quicksum(excess.values()),
+            quicksum(shortage.values())
+            + quicksum(excess.values())
+            + assignment_cost,
             "minimize",
         )
         integer_started = perf_counter()
@@ -506,9 +536,18 @@ class ColumnGenerationSolver:
                         "excess": model.getVal(excess[day, shift]),
                     }
                 )
+        staffing_penalty = sum(
+            row["shortage"] + row["excess"] for row in staffing
+        )
+        assignment_cost_value = sum(
+            self._pattern_assignment_cost(employee, selected[employee])
+            for employee in inst.employees
+        )
         return {
             "status": str(model.getStatus()),
             "objective": model.getObjVal(),
+            "staffing_penalty": staffing_penalty,
+            "assignment_cost": assignment_cost_value,
             "solve_time_seconds": self.integer_rmp_solve_time,
             "assignments": assignments,
             "staffing": staffing,
@@ -540,7 +579,9 @@ def main() -> None:
     path = write_excel_report(instance, result, args.output)
     print(f"列生成反復回数: {iterations}")
     print(f"生成列数: {sum(len(patterns) for patterns in solver.patterns.values())}")
-    print(f"整数RMP目的関数（不足＋超過）: {result['objective']:.2f}")
+    print(f"整数RMP目的関数（不足＋超過＋割当コスト）: {result['objective']:.6f}")
+    print(f"不足・超過ペナルティ: {result['staffing_penalty']:.2f}")
+    print(f"従業員割当コスト: {result['assignment_cost']:.6f}")
     print(
         "求解時間合計: "
         f"RMP LP={solver.rmp_solve_time:.3f}秒, "

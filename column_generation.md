@@ -11,7 +11,7 @@
 比較対象として一般的な（？）混合整数計画問題としての定式化を行います。従業員$e$に日付$d$でシフト$s$を割り当てるとき$x_{e,d,s} = 1$（そうでなければ$x_{e,d,s} = 0$）、また、従業員$e$が日付$d$で休日のとき$y_{e,d}=1$（そうでなければ$y_{e,d}=0$）として、以下のように定式化します。
 ```math
 \begin{align}
-& \text{min.} && \sum_{d \in D, s \in S} (\eta^{lower}_{d,s} + \eta^{upper}_{d,s}) && \\
+& \text{min.} && \sum_{d \in D, s \in S} (\eta^{lower}_{d,s} + \eta^{upper}_{d,s}) + \sum_{e \in E,d \in D,s \in S} \epsilon_{e,d,s} x_{e,d,s} && \\
 
 & \text{s.t.} && \sum_{s \in S} x_{e,d,s} + y_{e,d} = 1 && \forall e \in E,\ d \in D \\
 
@@ -38,8 +38,10 @@
 ただし、従業員集合$E$、日付集合$D$、シフト集合$S$です。また、$D_{k} := \{ d \in D \mid d+k-1 \in D \}$であり、$S^{prohibit}$は3日連続の実行が禁止されるシフトの集合です（夜勤など）。
 $\eta^{lower}_{d,s}$と$\eta^{upper}_{d,s}$はそれぞれシフト過不足が発生したときのペナルティ変数です。
 
+$\epsilon_{e,d,s}$は従業員$e$を日付$d$のシフト$s$へ割り当てるコストです。サンプル生成器では対称性を崩すため、これらを$10^{-5}$から$2\times 10^{-5}$の範囲（両端を含む）で決定的に設定します。90人・31日でも割当コストの合計上限は$2\times10^{-5}\times90\times31<1$なので、整数値となる不足・超過ペナルティを優先し、その差が同じ解の間で割当コストを比較します。
+
 各目的関数、制約条件の意味は以下の通りです。 \
-目的関数(1): シフト過不足数の最小化 \
+目的関数(1): シフト過不足数の最小化と, 従業員をアサインする際のコスト \
 制約(2): 各従業員、日付において一つのシフトにアサインする制約 \
 制約(3): 各シフトの必要人数を守る制約 \
 制約(4): 最大5連勤の制約 \
@@ -61,7 +63,7 @@ $\eta^{lower}_{d,s}$と$\eta^{upper}_{d,s}$はそれぞれシフト過不足が�
 ```math
 \begin{align}
 
-& \text{min.} && \sum_{d \in D, s \in S} (\eta^{lower}_{d,s} + \eta^{upper}_{d,s}) && \\
+& \text{min.} && \sum_{d \in D, s \in S} (\eta^{lower}_{d,s} + \eta^{upper}_{d,s}) + \sum_{e \in E, p \in P_e} c_{e,p} \lambda_{e,p} && \\
 
 & \text{s.t.} && \sum_{p \in P_e} \lambda_{e,p} = 1 && \forall e \in E \\ 
 
@@ -71,7 +73,7 @@ $\eta^{lower}_{d,s}$と$\eta^{upper}_{d,s}$はそれぞれシフト過不足が�
 & && \eta^{lower}_{d,s},\ \eta^{upper}_{d,s} \geq 0 && \forall d \in D, s \in S \\
 \end{align}
 ```
-ここで$a_{e,p,d,s}$は従業員$e$のパターン$p$が、日付$d$でシフト$s$を行う場合に1、そうでなければ0となる定数です。
+ここで$a_{e,p,d,s}$は従業員$e$のパターン$p$が、日付$d$でシフト$s$を行う場合に1、そうでなければ0となる定数です。また、$c_{e,p} = \sum_{d,s} \epsilon_{e,d,s} a_{e,p,d,s}, \forall e \in E, p \in P_e$を満たす定数です。
 
 # 列生成法
 ## Restricted Master Problem (RMP)
@@ -79,13 +81,13 @@ $P'_e \subseteq P_e$と制限したRestricted Master Problem (RMP)を考えま�
 ```math
 \begin{align}
 
-& \text{min.} && \sum_{d \in D, s \in S} (\eta^{lower}_{d,s} + \eta^{upper}_{d,s}) && \\
+& \text{min.} && \sum_{d \in D, s \in S} (\eta^{lower}_{d,s} + \eta^{upper}_{d,s}) + \sum_{e \in E, p \in P'_e} c_{e,p} \lambda_{e,p} && \\
 
 & \text{s.t.} && \sum_{p \in P'_e} \lambda_{e,p} = 1 && \forall e \in E \\ 
 
 & && n^{lower}_{d,s} - \eta^{lower}_{d,s} \leq \sum_{e \in E, p \in P'_e} a_{e,p,d,s} \lambda_{e,p} \leq n^{upper}_{d,s} + \eta^{upper}_{d,s} && \forall d \in D, s \in S \\
 
-& && \lambda_{e,p} \in \{0, 1\} && \forall e \in E, p \in P'_e \\
+& && \lambda_{e,p} \geq 0 && \forall e \in E, p \in P'_e \\
 & && \eta^{lower}_{d,s},\ \eta^{upper}_{d,s} \geq 0 && \forall d \in D, s \in S \\
 \end{align}
 ```
@@ -103,14 +105,14 @@ RMPを線形緩和した問題に対して、双対変数$w^{geq}_{e}, w^{leq}_{
 
 & && 1 - v^{upper}_{d,s} \geq 0 && \forall d \in D,\ s \in S \\
 
-& && -w^{geq}_{e} + w^{leq}_{e} + \sum_{d \in D, s \in S} (- v^{lower}_{d,s} a_{e,p,d,s} + v^{upper}_{d,s} a_{e,p,d,s}) \geq 0 && \forall e \in E,\ p \in P'_e \\
+& && c_{e,p}  -w^{geq}_{e} + w^{leq}_{e} + \sum_{d \in D, s \in S} (- v^{lower}_{d,s} a_{e,p,d,s} + v^{upper}_{d,s} a_{e,p,d,s}) \geq 0 && \forall e \in E,\ p \in P'_e \\
 
 & && w^{geq}_{e}, w^{leq}_{e} \geq 0 && \forall e \in E \\
 & && v^{lower}_{d,s}, v^{upper}_{d,s} \geq 0 && \forall d \in D,\ s \in S \\
 \end{align}
 ```
 
-ここで、DRMPの最適解$(w^{geq^*}_{e}, w^{leq^*}_{e}, v^{lower^*}_{d,s}, v^{upper^*}_{d,s})$を求めたのちに、各従業員に対して、$-w^{geq^*}_{e} + w^{leq^*}_{e} + \sum_{d \in D, s \in S} (- v^{lower^*}_{d,s} x^{p}_{d,s} + v^{upper^*}_{d,s} x^{p}_{d,s})$を最小化するパターンをSub-problem（SP）で探索します。もし、各従業員のSPにおいて目的関数値が負になるようなパターンが存在すれば、それを列として$P'_e$に追加して、DRMPを解きなおします。もし、そのようなパターンが存在しなければ、求めた全ての$P'_e$をRMPに加えて、RMPを解くことで近似解を得ることができます。これが列生成法の手順となります[^cm]。
+ここで、DRMPの最適解$(w^{geq^*}_{e}, w^{leq^*}_{e}, v^{lower^*}_{d,s}, v^{upper^*}_{d,s})$を求めたのちに、各従業員に対して、$-w^{geq^*}_{e} + w^{leq^*}_{e} + \sum_{d \in D, s \in S} (\epsilon_{e,d,s} - v^{lower^*}_{d,s} + v^{upper^*}_{d,s})x^{p}_{d,s}$を最小化するパターンをSub-problem（SP）で探索します。もし、各従業員のSPにおいて目的関数値が負になるようなパターンが存在すれば、それを列として$P'_e$に追加して、DRMPを解きなおします。もし、そのようなパターンが存在しなければ、求めた全ての$P'_e$をRMPに加えて、RMPを解くことで近似解を得ることができます。これが列生成法の手順となります[^cm]。
 
 初期の列に関しては、各日のスキル必要人数をスラック変数で緩和しているため、各従業員の制約を考慮していれば十分です[^cm_init]。
 
@@ -121,7 +123,7 @@ RMPを線形緩和した問題に対して、双対変数$w^{geq}_{e}, w^{leq}_{
 ```math
 \begin{align}
 
-& \text{min.} && -w^{geq^*}_{e} + w^{leq^*}_{e} + \sum_{d \in D, s \in S} (- v^{lower^*}_{d,s} x^{p}_{d,s} + v^{upper^*}_{d,s} x^{p}_{d,s}) && \\
+& \text{min.} && -w^{geq^*}_{e} + w^{leq^*}_{e} + \sum_{d \in D, s \in S} (\epsilon_{e,d,s} - v^{lower^*}_{d,s} + v^{upper^*}_{d,s}) x^{p}_{d,s} && \\
 
 & \text{s.t.} && \sum_{s \in S} x^{p}_{d,s} + y^{p}_{d} = 1 && \forall d \in D \\
 
@@ -137,8 +139,8 @@ RMPを線形緩和した問題に対して、双対変数$w^{geq}_{e}, w^{leq}_{
 
 & && \sum_{d \in D} x^{p}_{d,s} \leq m_{e,s} && \forall s \in S \\
 
-& && x^{p}_{d,s} = 1 && \forall d \in D^{fix-1},\ s \in S^{fix-1} \\
-& && x^{p}_{d,s} = 0 && \forall d \in D^{fix-0},\ s \in S^{fix-0} \\
+& && x^{p}_{d,s} = 1 && \forall d \in D^{fix-1}_{e},\ s \in S^{fix-1}_{e,d} \\
+& && x^{p}_{d,s} = 0 && \forall d \in D^{fix-0}_{e},\ s \in S^{fix-0}_{e,d} \\
 
 & && x^{p}_{d,s} \in \{0, 1\} && \forall d \in D,\ s \in S \\
 & && y^{p}_{d} \in \{0, 1\} && \forall d \in D \\

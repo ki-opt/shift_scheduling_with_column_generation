@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from datetime import date as calendar_date
 from pathlib import Path
@@ -26,6 +27,7 @@ class SchedulingInstance:
     min_staff: dict[str, dict[str, int]]
     max_staff: dict[str, dict[str, int]]
     max_assignments: dict[str, dict[str, int]]
+    assignment_costs: dict[str, dict[str, dict[str, float]]] | None = None
     minimum_days_off: int = 10
     max_consecutive_work_days: int = 5
     max_consecutive_off_days: int = 2
@@ -44,6 +46,7 @@ class SchedulingInstance:
             min_staff=data["min_staff"],
             max_staff=data["max_staff"],
             max_assignments=data["max_assignments"],
+            assignment_costs=data.get("assignment_costs"),
             minimum_days_off=data.get("minimum_days_off", 10),
             max_consecutive_work_days=data.get("max_consecutive_work_days", 5),
             max_consecutive_off_days=data.get("max_consecutive_off_days", 2),
@@ -78,6 +81,32 @@ class SchedulingInstance:
             for shift in self.shifts:
                 if shift not in self.max_assignments[employee]:
                     raise ValueError(f"max_assignments[{employee}][{shift}] がありません。")
+        if self.assignment_costs is not None:
+            for employee in self.employees:
+                if employee not in self.assignment_costs:
+                    raise ValueError(f"assignment_costs に {employee} がありません。")
+                for date in self.dates:
+                    if date not in self.assignment_costs[employee]:
+                        raise ValueError(
+                            f"assignment_costs[{employee}] に {date} がありません。"
+                        )
+                    for shift in self.shifts:
+                        try:
+                            cost = float(self.assignment_costs[employee][date][shift])
+                        except (KeyError, TypeError, ValueError) as error:
+                            raise ValueError(
+                                f"assignment_costs[{employee}][{date}][{shift}] が不正です。"
+                            ) from error
+                        if not math.isfinite(cost) or cost < 0:
+                            raise ValueError(
+                                f"assignment_costs[{employee}][{date}][{shift}] は有限の0以上にしてください。"
+                            )
+
+    def assignment_cost(self, employee: str, day: int, shift: str) -> float:
+        """指定した従業員・日・シフトの割当コストを返す。"""
+        if self.assignment_costs is None:
+            return 0.0
+        return float(self.assignment_costs[employee][self.dates[day]][shift])
 
 
 class ShiftSchedulingModel:
@@ -202,9 +231,18 @@ class ShiftSchedulingModel:
                 )
 
     def _set_objective(self) -> None:
-        """不足人数と超過人数の合計を最小化する。"""
+        """不足・超過人数と従業員別の割当コストを最小化する。"""
         self.model.setObjective(
-            quicksum(self.shortage.values()) + quicksum(self.excess.values()), "minimize"
+            quicksum(self.shortage.values())
+            + quicksum(self.excess.values())
+            + quicksum(
+                self.instance.assignment_cost(employee, day, shift)
+                * self.work[employee, day, shift]
+                for employee in self.instance.employees
+                for day in range(len(self.instance.dates))
+                for shift in self.instance.shifts
+            ),
+            "minimize",
         )
 
     def solve(self, time_limit: float | None = None) -> dict[str, Any] | None:
@@ -250,9 +288,21 @@ class ShiftSchedulingModel:
                         "excess": self.model.getVal(self.excess[day, shift]),
                     }
                 )
+        staffing_penalty = sum(
+            row["shortage"] + row["excess"] for row in staffing
+        )
+        assignment_cost = sum(
+            inst.assignment_cost(employee, day, shift)
+            * self.model.getVal(self.work[employee, day, shift])
+            for employee in inst.employees
+            for day in range(len(inst.dates))
+            for shift in inst.shifts
+        )
         return {
             "status": str(self.model.getStatus()),
             "objective": self.model.getObjVal(),
+            "staffing_penalty": staffing_penalty,
+            "assignment_cost": assignment_cost,
             "solve_time_seconds": solve_time,
             "assignments": assignments,
             "staffing": staffing,
@@ -423,7 +473,11 @@ def write_excel_report(
     summary = workbook.create_sheet("概要")
     summary.append(["項目", "値"])
     summary.append(["求解ステータス", result["status"]])
-    summary.append(["目的関数（不足＋超過）", result["objective"]])
+    summary.append(["目的関数（不足＋超過＋割当コスト）", result["objective"]])
+    if "staffing_penalty" in result:
+        summary.append(["不足・超過ペナルティ", result["staffing_penalty"]])
+    if "assignment_cost" in result:
+        summary.append(["従業員割当コスト", result["assignment_cost"]])
     summary.append(["最適化時間（秒）", result["solve_time_seconds"]])
     summary.append(["ハード制約", "制約チェックシートで全行OKを確認"])
     summary.append(["必要人数", "ソフト制約。不足・超過は目的関数で最小化"])
@@ -466,7 +520,10 @@ def main() -> None:
         return
     output_path = write_excel_report(instance, result, args.output)
     print(f"求解ステータス: {result['status']}")
-    print(f"不足・超過人数の合計: {result['objective']:.2f}")
+    print(f"目的関数（不足＋超過＋割当コスト）: {result['objective']:.6f}")
+    if "staffing_penalty" in result:
+        print(f"不足・超過ペナルティ: {result['staffing_penalty']:.2f}")
+        print(f"従業員割当コスト: {result['assignment_cost']:.6f}")
     print(f"最適化時間: {result['solve_time_seconds']:.3f}秒")
     print(f"Excel出力: {output_path}")
 
