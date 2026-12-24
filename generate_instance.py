@@ -10,7 +10,10 @@ from pathlib import Path
 
 
 def generate_instance(
-    year: int | None = None, month: int | None = None, num_employees: int = 60
+    year: int | None = None,
+    month: int | None = None,
+    num_employees: int = 90,
+    force_penalty: bool = False,
 ) -> dict:
     """基準となる実行可能ロスターを持つサンプルデータを作る。"""
     today = datetime.now().date()
@@ -31,27 +34,31 @@ def generate_instance(
         (date(year, month, 1) + timedelta(days=offset)).isoformat()
         for offset in range(num_days)
     ]
-    # 日ごとにシフト別需要を少しずつ変え、均一な割当にならない例にする。
-    if num_employees != 60:
+    if num_employees != 90:
         raise ValueError(
-            "実行可能性を保証するサンプルは従業員60人（各シフト20人）で生成してください。"
+            "実行可能性を保証するサンプルは従業員90人（各シフト30人）で生成してください。"
         )
 
-    # 各従業員を一つのシフトに固定した基準ロスターを内部生成する。
-    # 4勤務・2休日の繰り返しに休日を追加し、月10日以上の休日を確保する。
+    # シフトごとの偏りを持つ基準ロスターを内部生成する。
+    # 4勤務・2休日（夜勤は2勤務・1休日）を基本に、月10日以上の休日を確保する。
     reference_roster: dict[str, dict[str, str]] = {}
     employee_shifts: dict[str, str] = {}
     employee_workdays: dict[str, list[bool]] = {}
     employees_per_shift = num_employees // len(shifts)
+    phase_lists = [
+        [phase for phase, count in enumerate([6, 4, 5, 5, 4, 6]) for _ in range(count)],
+        [phase for phase, count in enumerate([5, 5, 6, 4, 6, 4]) for _ in range(count)],
+        [phase for phase, count in enumerate([12, 8, 10]) for _ in range(count)],
+    ]
     shift_counts = {day: {shift: 0 for shift in shifts} for day in dates}
     for employee_index, employee in enumerate(employees):
-        shift = shifts[employee_index // employees_per_shift]
+        shift_index = employee_index // employees_per_shift
+        shift = shifts[shift_index]
+        phase = phase_lists[shift_index][employee_index % employees_per_shift]
         if shift == "night":
             # 夜勤は2勤務・1休日として、3日連続を避ける。
-            phase = employee_index % 3
             works = [((day_index + phase) % 3) < 2 for day_index in range(num_days)]
         else:
-            phase = employee_index % 6
             works = [((day_index + phase) % 6) < 4 for day_index in range(num_days)]
         for day_index, day in enumerate(dates):
             if works[day_index]:
@@ -104,13 +111,39 @@ def generate_instance(
         if shift == "night" and longest_streak(works) > 2:
             raise RuntimeError(f"基準ロスターの夜勤連続制約に違反しています: {employee}")
 
-    # 生成したロスターを含む範囲に必要人数を設定し、ゼロペナルティ解を保証する。
-    min_staff = {day: {shift: 12 for shift in shifts} for day in dates}
-    max_staff = {day: {shift: 15 for shift in shifts} for day in dates}
-    for day in dates:
-        for shift in shifts:
-            if not min_staff[day][shift] <= shift_counts[day][shift] <= max_staff[day][shift]:
-                raise RuntimeError(f"基準ロスターの必要人数範囲を満たしません: {day}/{shift}")
+    # 需要を基準ロスターに厳密一致させ、各日の配置バランスをタイトにする。
+    min_staff = {day: dict(shift_counts[day]) for day in dates}
+    max_staff = {day: dict(shift_counts[day]) for day in dates}
+
+    if force_penalty:
+        # Require one more assignment than employees can provide on the first day.
+        # The intervals remain consistent (minimum == maximum), but shortage is
+        # unavoidable because each employee can take at most one shift per day.
+        target_total = num_employees + 1
+        demand_day = dates[0]
+        while sum(min_staff[demand_day].values()) < target_total:
+            shift = min(shifts, key=lambda candidate: min_staff[demand_day][candidate])
+            min_staff[demand_day][shift] += 1
+            max_staff[demand_day][shift] += 1
+
+    # 基準ロスターは従業員ごとに異なる上限内に収まる。
+    max_assignments = {}
+    for employee_index, employee in enumerate(employees):
+        primary_shift = employee_shifts[employee]
+        primary_count = sum(employee_workdays[employee])
+        limits = {}
+        for shift_index, shift in enumerate(shifts):
+            if shift == primary_shift:
+                limits[shift] = primary_count
+            else:
+                limits[shift] = (employee_index * 3 + shift_index * 2) % 5
+        max_assignments[employee] = limits
+        if any(
+            sum(value == shift for value in reference_roster[employee].values())
+            > limits[shift]
+            for shift in shifts
+        ):
+            raise RuntimeError(f"基準ロスターのシフト上限に違反しています: {employee}")
 
     return {
         "employees": employees,
@@ -119,10 +152,7 @@ def generate_instance(
         "prohibited_shifts": ["night"],
         "min_staff": min_staff,
         "max_staff": max_staff,
-        "max_assignments": {
-            employee: {"day": 24, "evening": 24, "night": 24}
-            for employee in employees
-        },
+        "max_assignments": max_assignments,
         "minimum_days_off": minimum_days_off,
         "max_consecutive_work_days": 5,
         "max_consecutive_off_days": 2,
@@ -134,18 +164,29 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--year", type=int, default=None, help="対象年（既定: 実行時の年）")
     parser.add_argument("--month", type=int, default=None, help="対象月（既定: 実行時の月）")
-    parser.add_argument("--employees", type=int, default=60)
+    parser.add_argument("--employees", type=int, default=90)
+    parser.add_argument(
+        "--force-penalty",
+        action="store_true",
+        help="最初の日の必要人数合計を従業員数より1人多くして、避けられない不足を作る",
+    )
     parser.add_argument(
         "--output", type=Path, default=Path("data/input/sample_instance.json")
     )
     args = parser.parse_args()
 
-    data = generate_instance(args.year, args.month, args.employees)
+    data = generate_instance(
+        args.year, args.month, args.employees, force_penalty=args.force_penalty
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     print(f"インスタンスを生成しました: {args.output}")
+    if args.force_penalty:
+        print(
+            f"{data['dates'][0]}は必要人数合計を従業員数より1人多く設定しました。"
+        )
 
 
 if __name__ == "__main__":
