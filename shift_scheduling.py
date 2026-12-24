@@ -115,7 +115,10 @@ class ShiftSchedulingModel:
     def __init__(self, instance: SchedulingInstance, name: str = "shift_scheduling"):
         self.instance = instance
         self.model = Model(name)
-        self.model.setParam("display/verblevel", 0)
+        # Show SCIP's normal solver messages, with progress updates throttled
+        # so the log stays readable for the full ILP solve.
+        self.model.setParam("display/verblevel", 4)
+        self.model.setParam("display/freq", 10)
         self.work: dict[tuple[str, int, str], Any] = {}
         self.day_off: dict[tuple[str, int], Any] = {}
         self.shortage: dict[tuple[int, str], Any] = {}

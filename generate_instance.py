@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import calendar
 import json
+import random
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -14,6 +15,7 @@ def generate_instance(
     month: int | None = None,
     num_employees: int = 90,
     force_penalty: bool = False,
+    seed: int = 0,
 ) -> dict:
     """基準となる実行可能ロスターを持つサンプルデータを作る。"""
     today = datetime.now().date()
@@ -145,20 +147,17 @@ def generate_instance(
         ):
             raise RuntimeError(f"基準ロスターのシフト上限に違反しています: {employee}")
 
-    # Small deterministic costs break assignment symmetry while keeping the
-    # total tie-break cost below one penalty unit for this sample instance.
-    total_cost_entries = len(employees) * len(dates) * len(shifts)
+    # Random assignment costs break employee/day/shift symmetry. Since each
+    # employee gets at most one shift per day, their total is bounded by 0.9.
+    epsilon_limit = 0.9 / (len(employees) * len(dates))
+    rng = random.Random(seed)
     assignment_costs = {}
-    for employee_index, employee in enumerate(employees):
+    for employee in employees:
         assignment_costs[employee] = {}
-        for day_index, day in enumerate(dates):
+        for day in dates:
             assignment_costs[employee][day] = {}
-            for shift_index, shift in enumerate(shifts):
-                rank = (
-                    employee_index * len(dates) + day_index
-                ) * len(shifts) + shift_index
-                factor = 1.0 + rank / max(1, total_cost_entries - 1)
-                assignment_costs[employee][day][shift] = 1e-5 * factor
+            for shift in shifts:
+                assignment_costs[employee][day][shift] = rng.random() * epsilon_limit
 
     return {
         "employees": employees,
@@ -169,6 +168,7 @@ def generate_instance(
         "max_staff": max_staff,
         "max_assignments": max_assignments,
         "assignment_costs": assignment_costs,
+        "assignment_cost_seed": seed,
         "minimum_days_off": minimum_days_off,
         "max_consecutive_work_days": 5,
         "max_consecutive_off_days": 2,
@@ -182,6 +182,9 @@ def main() -> None:
     parser.add_argument("--month", type=int, default=None, help="対象月（既定: 実行時の月）")
     parser.add_argument("--employees", type=int, default=90)
     parser.add_argument(
+        "--seed", type=int, default=0, help="割当コスト乱数のseed（既定: 0）"
+    )
+    parser.add_argument(
         "--force-penalty",
         action="store_true",
         help="最初の日の必要人数合計を従業員数より1人多くして、避けられない不足を作る",
@@ -192,7 +195,11 @@ def main() -> None:
     args = parser.parse_args()
 
     data = generate_instance(
-        args.year, args.month, args.employees, force_penalty=args.force_penalty
+        args.year,
+        args.month,
+        args.employees,
+        force_penalty=args.force_penalty,
+        seed=args.seed,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
